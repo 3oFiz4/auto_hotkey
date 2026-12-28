@@ -35,6 +35,8 @@ global AltTabActive := false
 global AltTabList := []
 global AltTabIndex := 1
 
+global HiddenChromeWindows := Map()
+
 ; Ensure cursor is always restored if script exits or reloads
 OnExit (*) => RestoreCursor()
 
@@ -364,6 +366,7 @@ ToggleHelpGui() {
         "Win + Alt + H/J/K/L     Move Active Window (Grid Accel)`n"
         "Win + Alt + Shift+HJKL  Resize Active Window (Grid Accel)`n"
         "Win + Alt + R           Rename Active Window`n"
+        "Win + Alt + ``           Toggle Title & Window Bar`n"
         "Win + Alt + /           Toggle This Cheat Sheet"
     )
     HelpGui.Add("Text", "y+14 w460", keybinds)
@@ -481,6 +484,35 @@ RenameActiveWindow() {
     if (ib.Result = "OK" && WinExist(hwnd)) {
         try WinSetTitle(ib.Value, hwnd)
         try WinActivate(hwnd)
+    }
+}
+
+; ==========================================
+; 13. Toggle Title Bar & Window Bar (Win + Alt + `)
+; ==========================================
+#!``::ToggleWindowBars()
+
+ToggleWindowBars() {
+    global HiddenChromeWindows
+    hwnd := WinExist("A")
+    if !hwnd
+        return
+
+    if HiddenChromeWindows.Has(hwnd) {
+        saved := HiddenChromeWindows[hwnd]
+        try WinSetStyle(saved.style, hwnd)
+        if saved.hMenu
+            DllCall("SetMenu", "Ptr", hwnd, "Ptr", saved.hMenu)
+        DllCall("SetWindowPos", "Ptr", hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x0027)
+        HiddenChromeWindows.Delete(hwnd)
+    } else {
+        origStyle := WinGetStyle(hwnd)
+        hMenu := DllCall("GetMenu", "Ptr", hwnd, "Ptr")
+        HiddenChromeWindows[hwnd] := {style: origStyle, hMenu: hMenu}
+        try WinSetStyle("-0xC40000", hwnd)
+        if hMenu
+            DllCall("SetMenu", "Ptr", hwnd, "Ptr", 0)
+        DllCall("SetWindowPos", "Ptr", hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x0027)
     }
 }
 
