@@ -11,6 +11,8 @@ try WinHide "ahk_class Shell_TrayWnd"
 try WinHide "ahk_class Shell_SecondaryTrayWnd"
 
 ; Track lock states and overlay GUIs
+global AutoIdleEnabled := true
+
 global IsFrozen := false
 global FreezeGui := ""
 
@@ -29,6 +31,10 @@ global BlackoutGui := ""
 
 global HelpGui := ""
 
+global AltTabActive := false
+global AltTabList := []
+global AltTabIndex := 1
+
 ; Ensure cursor is always restored if script exits or reloads
 OnExit (*) => RestoreCursor()
 
@@ -36,8 +42,8 @@ OnExit (*) => RestoreCursor()
 SetTimer CheckIdleFreeze, 5000
 
 CheckIdleFreeze() {
-    global IsFrozen, IsBSOD, IsUpdating, IsBlackout
-    if (!IsFrozen && !IsBSOD && !IsUpdating && !IsBlackout && A_TimeIdlePhysical >= 180000) {
+    global AutoIdleEnabled, IsFrozen, IsBSOD, IsUpdating, IsBlackout
+    if (AutoIdleEnabled && !IsFrozen && !IsBSOD && !IsUpdating && !IsBlackout && A_TimeIdlePhysical >= 180000) {
         ToggleFreeze(true)
     }
 }
@@ -102,9 +108,20 @@ ToggleFreeze(forceFreeze := false) {
 }
 
 ; ==========================================
-; 3. Screen Blackout Lock (Win + Alt + Shift + Q)
+; 3. Toggle Auto Idle Freeze (Win + Alt + Shift + Q)
 ; ==========================================
-#!+q::ToggleBlackout()
+#!+q::ToggleAutoIdle()
+
+ToggleAutoIdle() {
+    global AutoIdleEnabled
+    AutoIdleEnabled := !AutoIdleEnabled
+    SetTimer CheckIdleFreeze, AutoIdleEnabled ? 5000 : 0
+}
+
+; ==========================================
+; 4. Screen Blackout Lock (Win + Alt + Shift + B)
+; ==========================================
+#!+b::ToggleBlackout()
 
 ToggleBlackout() {
     global IsBlackout, BlackoutGui
@@ -131,7 +148,7 @@ ToggleBlackout() {
 }
 
 ; ==========================================
-; 4. Fake Windows 10 BSOD (Win + Alt + B)
+; 5. Fake Windows 10 BSOD (Win + Alt + B)
 ; ==========================================
 #!b::ToggleBSOD()
 
@@ -188,9 +205,9 @@ UpdateBSODProgress() {
 }
 
 ; ==========================================
-; 5. Fake Windows Update Screen (Win + Alt + Shift + B)
+; 6. Fake Windows Update Screen (Win + Alt + U)
 ; ==========================================
-#!+b::ToggleUpdate()
+#!u::ToggleUpdate()
 
 ToggleUpdate() {
     global IsUpdating, UpdateGui, UpdatePercent, UpdateTextCtrl
@@ -239,7 +256,7 @@ UpdateProgressTick() {
 }
 
 ; ==========================================
-; 6. Active Window Opacity (Win + Alt + Up / Down)
+; 7. Active Window Opacity (Win + Alt + Up / Down)
 ; ==========================================
 #!Up::AdjustOpacity(20)
 #!Down::AdjustOpacity(-20)
@@ -263,7 +280,7 @@ AdjustOpacity(delta) {
 }
 
 ; ==========================================
-; 7. Smooth Accelerating Window Move & Resize
+; 8. Grid-Based Accelerating Window Move & Resize
 ;    Move:   Win + Alt + H / J / K / L
 ;    Resize: Win + Alt + Shift + H / J / K / L
 ; ==========================================
@@ -277,7 +294,16 @@ AdjustOpacity(delta) {
 #!+k::AccelerateWindow("resize",  0, -1, "k")
 #!+l::AccelerateWindow("resize",  1,  0, "l")
 
+SnapGrid(val, dir, grid, cells) {
+    if (dir > 0)
+        return (Floor(val / grid) + cells) * grid
+    if (dir < 0)
+        return (Ceil(val / grid) - cells) * grid
+    return val
+}
+
 AccelerateWindow(mode, dirX, dirY, triggerKey) {
+    static grid := 20
     hwnd := WinExist("A")
     if !hwnd
         return
@@ -286,28 +312,31 @@ AccelerateWindow(mode, dirX, dirY, triggerKey) {
         
     startTime := A_TickCount
     while GetKeyState(triggerKey, "P") {
-        tenths := (A_TickCount - startTime) // 100
-        step := Min(24, Round(2 + (tenths * 0.25) + (tenths * tenths * 0.01)))
+        elapsed := A_TickCount - startTime
+        cells := Min(5, 1 + (elapsed // 220))
+        delay := Max(30, 85 - (elapsed // 15))
         
         WinGetPos &wx, &wy, &ww, &wh, hwnd
         if (mode = "move") {
-            WinMove wx + (dirX * step), wy + (dirY * step),,, hwnd
+            newX := SnapGrid(wx, dirX, grid, cells)
+            newY := SnapGrid(wy, dirY, grid, cells)
+            WinMove newX, newY,,, hwnd
         } else {
-            newW := Max(150, ww + (dirX * step))
-            newH := Max(100, wh + (dirY * step))
+            newW := (dirX != 0) ? Max(160, SnapGrid(ww, dirX, grid, cells)) : ww
+            newH := (dirY != 0) ? Max(100, SnapGrid(wh, dirY, grid, cells)) : wh
             WinMove ,, newW, newH, hwnd
         }
-        Sleep 16
+        Sleep delay
     }
 }
 
 ; ==========================================
-; 8. Hotkey Cheat-Sheet Overlay (Win + Alt + /)
+; 9. Hotkey Cheat-Sheet Overlay (Win + Alt + /)
 ; ==========================================
 #!/::ToggleHelpGui()
 
 ToggleHelpGui() {
-    global HelpGui
+    global HelpGui, AutoIdleEnabled
     if IsObject(HelpGui) {
         HelpGui.Destroy()
         HelpGui := ""
@@ -315,23 +344,25 @@ ToggleHelpGui() {
     }
     
     HelpGui := Gui("+AlwaysOnTop -Caption +Border +ToolWindow")
-    HelpGui.BackColor := "1E1E2E"
+    HelpGui.BackColor := "000000"
     HelpGui.MarginX := 24
     HelpGui.MarginY := 20
     
-    HelpGui.SetFont("s13 Bold c89B4FA", "Segoe UI")
+    HelpGui.SetFont("s13 Bold cFF0000", "Segoe UI")
     HelpGui.Add("Text", "w460", "Active AutoHotkey Shortcuts")
     
-    HelpGui.SetFont("s10 Norm cCDD6F4", "Consolas")
+    HelpGui.SetFont("s10 Norm cFF0000", "Consolas")
+    idleStatus := AutoIdleEnabled ? "ON" : "OFF"
     keybinds := (
         "Win + Alt + Z           Toggle Taskbar Visibility`n"
         "Win + Alt + Q           Fake Screen Freeze (3m Idle Auto)`n"
-        "Win + Alt + Shift + Q   True Blackout Lock`n"
+        "Win + Alt + Shift + Q   Toggle Auto Idle Freeze [" idleStatus "]`n"
         "Win + Alt + B           Fake Windows 10 BSOD`n"
-        "Win + Alt + Shift + B   Fake Windows Update Screen`n"
+        "Win + Alt + Shift + B   True Blackout Lock`n"
+        "Win + Alt + U           Fake Windows Update Screen`n"
         "Win + Alt + Up / Down   Adjust Window Opacity`n"
-        "Win + Alt + H/J/K/L     Move Active Window (Smooth Accel)`n"
-        "Win + Alt + Shift+HJKL  Resize Active Window (Smooth Accel)`n"
+        "Win + Alt + H/J/K/L     Move Active Window (Grid Accel)`n"
+        "Win + Alt + Shift+HJKL  Resize Active Window (Grid Accel)`n"
         "Win + Alt + /           Toggle This Cheat Sheet"
     )
     HelpGui.Add("Text", "y+14 w460", keybinds)
@@ -340,6 +371,98 @@ ToggleHelpGui() {
     HelpGui.Add("Text", "y+14 w460", "Press Win + Alt + / again to close")
     
     HelpGui.Show("Center")
+}
+
+; ==========================================
+; 10. UI-Less Alt+Tab Window Switcher (Active on Startup)
+; ==========================================
+!Tab::AltTabSwitch(1)
+!+Tab::AltTabSwitch(-1)
+~*LAlt Up::EndAltTab()
+~*RAlt Up::EndAltTab()
+
+EndAltTab() {
+    global AltTabActive, AltTabList
+    AltTabActive := false
+    AltTabList := []
+}
+
+AltTabSwitch(dir) {
+    global AltTabActive, AltTabList, AltTabIndex
+    if !AltTabActive {
+        AltTabList := GetAltTabWindows()
+        if (AltTabList.Length = 0)
+            return
+        activeHwnd := WinExist("A")
+        AltTabIndex := 0
+        for idx, hwnd in AltTabList {
+            if (hwnd = activeHwnd) {
+                AltTabIndex := idx
+                break
+            }
+        }
+        if (AltTabIndex = 0)
+            AltTabIndex := (dir > 0) ? 0 : 1
+        AltTabActive := true
+    }
+    if (AltTabList.Length = 0)
+        return
+        
+    AltTabIndex += dir
+    if (AltTabIndex > AltTabList.Length)
+        AltTabIndex := 1
+    else if (AltTabIndex < 1)
+        AltTabIndex := AltTabList.Length
+        
+    target := AltTabList[AltTabIndex]
+    if WinExist(target)
+        try WinActivate(target)
+}
+
+GetAltTabWindows() {
+    result := []
+    for hwnd in WinGetList() {
+        try {
+            if (WinGetTitle(hwnd) = "")
+                continue
+            cls := WinGetClass(hwnd)
+            if (cls = "Progman" || cls = "WorkerW" || cls = "Shell_TrayWnd" || cls = "Shell_SecondaryTrayWnd" || cls = "Windows.UI.Core.CoreWindow")
+                continue
+            cloaked := 0
+            DllCall("dwmapi\DwmGetWindowAttribute", "Ptr", hwnd, "UInt", 14, "UInt*", &cloaked, "UInt", 4)
+            if (cloaked != 0)
+                continue
+            exStyle := WinGetExStyle(hwnd)
+            if ((exStyle & 0x80) && !(exStyle & 0x40000))
+                continue
+            hwndWalk := DllCall("GetAncestor", "Ptr", hwnd, "UInt", 3, "Ptr")
+            loop {
+                hwndTry := DllCall("GetLastActivePopup", "Ptr", hwndWalk, "Ptr")
+                if (hwndTry = hwndWalk || DllCall("IsWindowVisible", "Ptr", hwndTry))
+                    break
+                hwndWalk := hwndTry
+            }
+            if (hwndTry != hwnd)
+                continue
+            result.Push(hwnd)
+        }
+    }
+    return result
+}
+
+; ==========================================
+; 11. UI-Less Volume Control (Active on Startup)
+; ==========================================
+*Volume_Up:: {
+    try SoundSetMute(false)
+    try SoundSetVolume("+2")
+}
+*Volume_Down:: {
+    try SoundSetMute(false)
+    try SoundSetVolume("-2")
+}
+*Volume_Mute:: {
+    try SoundSetMute(-1)
 }
 
 ; ==========================================
@@ -352,6 +475,7 @@ MButton::return
 WheelUp::return
 WheelDown::return
 !Tab::return
+!+Tab::return
 !F4::return
 #d::return
 #e::return
