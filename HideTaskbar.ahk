@@ -363,6 +363,7 @@ ToggleHelpGui() {
         "Win + Alt + Up / Down   Adjust Window Opacity`n"
         "Win + Alt + H/J/K/L     Move Active Window (Grid Accel)`n"
         "Win + Alt + Shift+HJKL  Resize Active Window (Grid Accel)`n"
+        "Win + Alt + R           Rename Active Window`n"
         "Win + Alt + /           Toggle This Cheat Sheet"
     )
     HelpGui.Add("Text", "y+14 w460", keybinds)
@@ -463,6 +464,24 @@ GetAltTabWindows() {
 }
 *Volume_Mute:: {
     try SoundSetMute(-1)
+}
+
+; ==========================================
+; 12. Rename Active Window (Win + Alt + R)
+; ==========================================
+#!r::RenameActiveWindow()
+
+RenameActiveWindow() {
+    hwnd := WinExist("A")
+    if !hwnd
+        return
+    currentTitle := ""
+    try currentTitle := WinGetTitle(hwnd)
+    ib := InputBox("Enter new window title:", "Rename Window", "w360 h105", currentTitle)
+    if (ib.Result = "OK" && WinExist(hwnd)) {
+        try WinSetTitle(ib.Value, hwnd)
+        try WinActivate(hwnd)
+    }
 }
 
 ; ==========================================
