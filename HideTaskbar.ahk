@@ -1,4 +1,4 @@
-﻿#Requires AutoHotkey v2.0
+﻿#Requires AutoHotkey v2.0 64-bit
 #NoTrayIcon
 #SingleInstance Force
 #Warn All, Off
@@ -556,9 +556,9 @@ ToggleCaptureHide() {
         if !nativeBar {
             ; Windows 10 fallback: click-through translucent red bar tracking the window's title bar
             barGui := Gui("-Caption +ToolWindow +E0x20")
-            barGui.BackColor := "CC0000"
+            barGui.BackColor := "FF0000"
             barGui.Show("x-32000 y-32000 w100 h30 NoActivate")
-            try WinSetTransparent(155, barGui.Hwnd)
+            try WinSetTransparent(160, barGui.Hwnd)
             DllCall("SetWindowDisplayAffinity", "Ptr", barGui.Hwnd, "UInt", 0x00000011)
         }
 
@@ -633,6 +633,8 @@ UpdateCaptureBars() {
 }
 
 SetRemoteWindowDisplayAffinity(hwnd, affinity) {
+    if (A_PtrSize != 8)
+        return false
     pid := WinGetPID(hwnd)
     if !pid
         return false
