@@ -36,6 +36,7 @@ global AltTabList := []
 global AltTabIndex := 1
 
 global HiddenChromeWindows := Map()
+global CaptureHiddenWindows := Map()
 
 ; Ensure cursor is always restored if script exits or reloads
 OnExit (*) => RestoreCursor()
@@ -367,6 +368,7 @@ ToggleHelpGui() {
         "Win + Alt + Shift+HJKL  Resize Active Window (Grid Accel)`n"
         "Win + Alt + R           Rename Active Window`n"
         "Win + Alt + ``           Toggle Title & Window Bar`n"
+        "Win + Alt + '           Toggle Capture-Hide (Red Bar)`n"
         "Win + Alt + /           Toggle This Cheat Sheet"
     )
     HelpGui.Add("Text", "y+14 w460", keybinds)
@@ -514,6 +516,181 @@ ToggleWindowBars() {
             DllCall("SetMenu", "Ptr", hwnd, "Ptr", 0)
         DllCall("SetWindowPos", "Ptr", hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x0027)
     }
+}
+
+; ==========================================
+; 14. Exclude Window From Screen Recording & Red Bar (Win + Alt + ')
+; ==========================================
+#!'::ToggleCaptureHide()
+
+ToggleCaptureHide() {
+    global CaptureHiddenWindows
+    hwnd := WinExist("A")
+    if !hwnd
+        return
+
+    if CaptureHiddenWindows.Has(hwnd) {
+        entry := CaptureHiddenWindows[hwnd]
+        SetRemoteWindowDisplayAffinity(hwnd, 0x00000000) ; WDA_NONE
+        if entry.nativeBar {
+            defaultColor := 0xFFFFFFFF ; DWMWA_COLOR_DEFAULT
+            DllCall("dwmapi\DwmSetWindowAttribute", "Ptr", hwnd, "UInt", 35, "UInt*", defaultColor, "UInt", 4)
+            DllCall("dwmapi\DwmSetWindowAttribute", "Ptr", hwnd, "UInt", 34, "UInt*", defaultColor, "UInt", 4)
+        }
+        if IsObject(entry.barGui)
+            try entry.barGui.Destroy()
+        CaptureHiddenWindows.Delete(hwnd)
+        if (CaptureHiddenWindows.Count = 0)
+            SetTimer UpdateCaptureBars, 0
+    } else {
+        if !SetRemoteWindowDisplayAffinity(hwnd, 0x00000011) ; WDA_EXCLUDEFROMCAPTURE
+            return
+
+        ; Try native Windows 11 red title bar & border first (COLORREF 0x000000FF = Red)
+        redColor := 0x000000FF
+        hr := DllCall("dwmapi\DwmSetWindowAttribute", "Ptr", hwnd, "UInt", 35, "UInt*", redColor, "UInt", 4, "Int")
+        DllCall("dwmapi\DwmSetWindowAttribute", "Ptr", hwnd, "UInt", 34, "UInt*", redColor, "UInt", 4, "Int")
+
+        barGui := ""
+        nativeBar := (hr = 0)
+        if !nativeBar {
+            ; Windows 10 fallback: click-through translucent red bar tracking the window's title bar
+            barGui := Gui("-Caption +ToolWindow +E0x20")
+            barGui.BackColor := "CC0000"
+            barGui.Show("x-32000 y-32000 w100 h30 NoActivate")
+            try WinSetTransparent(155, barGui.Hwnd)
+            DllCall("SetWindowDisplayAffinity", "Ptr", barGui.Hwnd, "UInt", 0x00000011)
+        }
+
+        CaptureHiddenWindows[hwnd] := {nativeBar: nativeBar, barGui: barGui, lastRect: ""}
+        if !nativeBar {
+            UpdateCaptureBars()
+            SetTimer UpdateCaptureBars, 50
+        }
+    }
+}
+
+UpdateCaptureBars() {
+    global CaptureHiddenWindows
+    toRemove := []
+    barH := SysGet(4) + 8 ; SM_CYCAPTION + frame padding
+
+    for hwnd, entry in CaptureHiddenWindows {
+        if !WinExist(hwnd) {
+            if IsObject(entry.barGui)
+                try entry.barGui.Destroy()
+            toRemove.Push(hwnd)
+            continue
+        }
+        if !IsObject(entry.barGui)
+            continue
+
+        if (WinGetMinMax(hwnd) = -1 || !DllCall("IsWindowVisible", "Ptr", hwnd)) {
+            entry.barGui.Hide()
+            entry.lastRect := "hidden"
+            continue
+        }
+
+        rect := Buffer(16, 0)
+        if (DllCall("dwmapi\DwmGetWindowAttribute", "Ptr", hwnd, "UInt", 9, "Ptr", rect.Ptr, "UInt", 16, "Int") = 0) {
+            wx := NumGet(rect, 0, "Int")
+            wy := NumGet(rect, 4, "Int")
+            ww := NumGet(rect, 8, "Int") - wx
+            wh := NumGet(rect, 12, "Int") - wy
+        } else {
+            WinGetPos &wx, &wy, &ww, &wh, hwnd
+        }
+
+        if (ww <= 0 || wh <= 0)
+            continue
+
+        h := Min(barH, wh)
+        if (entry.lastRect = "hidden")
+            entry.barGui.Show("NoActivate")
+
+        hwndPrev := DllCall("GetWindow", "Ptr", hwnd, "UInt", 3, "Ptr") ; GW_HWNDPREV
+        flags := 0x0010 ; SWP_NOACTIVATE
+        if (hwndPrev = entry.barGui.Hwnd) {
+            insertAfter := 0
+            flags |= 0x0004 ; SWP_NOZORDER
+        } else if (hwndPrev = 0) {
+            insertAfter := (WinGetExStyle(hwnd) & 0x8) ? -1 : 0
+        } else {
+            insertAfter := hwndPrev
+        }
+
+        rectKey := wx "," wy "," ww "," h
+        if (entry.lastRect != rectKey || !(flags & 0x0004)) {
+            DllCall("SetWindowPos", "Ptr", entry.barGui.Hwnd, "Ptr", insertAfter, "Int", wx, "Int", wy, "Int", ww, "Int", h, "UInt", flags)
+            entry.lastRect := rectKey
+        }
+    }
+
+    for hwnd in toRemove
+        CaptureHiddenWindows.Delete(hwnd)
+    if (CaptureHiddenWindows.Count = 0)
+        SetTimer UpdateCaptureBars, 0
+}
+
+SetRemoteWindowDisplayAffinity(hwnd, affinity) {
+    pid := WinGetPID(hwnd)
+    if !pid
+        return false
+    if (pid = DllCall("GetCurrentProcessId", "UInt"))
+        return DllCall("SetWindowDisplayAffinity", "Ptr", hwnd, "UInt", affinity, "Int") != 0
+
+    hProc := DllCall("OpenProcess", "UInt", 0x043A, "Int", 0, "UInt", pid, "Ptr")
+    if !hProc
+        return false
+
+    isWow64 := 0
+    DllCall("IsWow64Process", "Ptr", hProc, "Int*", &isWow64)
+    if isWow64 {
+        DllCall("CloseHandle", "Ptr", hProc)
+        return false
+    }
+
+    hUser32 := DllCall("GetModuleHandle", "Str", "user32.dll", "Ptr")
+    pFunc := DllCall("GetProcAddress", "Ptr", hUser32, "AStr", "SetWindowDisplayAffinity", "Ptr")
+    if !pFunc {
+        DllCall("CloseHandle", "Ptr", hProc)
+        return false
+    }
+
+    ; x64 stub: sub rsp, 0x28; mov rcx, hwnd; mov edx, affinity; mov rax, pFunc; call rax; add rsp, 0x28; ret
+    stub := Buffer(36, 0)
+    NumPut("UInt", 0x28EC8348, stub, 0)
+    NumPut("UShort", 0xB948, stub, 4)
+    NumPut("Ptr", hwnd, stub, 6)
+    NumPut("UChar", 0xBA, stub, 14)
+    NumPut("UInt", affinity, stub, 15)
+    NumPut("UShort", 0xB848, stub, 19)
+    NumPut("Ptr", pFunc, stub, 21)
+    NumPut("UShort", 0xD0FF, stub, 29)
+    NumPut("UInt", 0x28C48348, stub, 31)
+    NumPut("UChar", 0xC3, stub, 35)
+
+    remoteMem := DllCall("VirtualAllocEx", "Ptr", hProc, "Ptr", 0, "UPtr", 64, "UInt", 0x3000, "UInt", 0x40, "Ptr")
+    if !remoteMem {
+        DllCall("CloseHandle", "Ptr", hProc)
+        return false
+    }
+
+    ok := false
+    if DllCall("WriteProcessMemory", "Ptr", hProc, "Ptr", remoteMem, "Ptr", stub.Ptr, "UPtr", stub.Size, "Ptr", 0, "Int") {
+        hThread := DllCall("CreateRemoteThread", "Ptr", hProc, "Ptr", 0, "UPtr", 0, "Ptr", remoteMem, "Ptr", 0, "UInt", 0, "Ptr", 0, "Ptr")
+        if hThread {
+            DllCall("WaitForSingleObject", "Ptr", hThread, "UInt", 3000)
+            exitCode := 0
+            DllCall("GetExitCodeThread", "Ptr", hThread, "UInt*", &exitCode)
+            ok := (exitCode != 0)
+            DllCall("CloseHandle", "Ptr", hThread)
+        }
+    }
+
+    DllCall("VirtualFreeEx", "Ptr", hProc, "Ptr", remoteMem, "UPtr", 0, "UInt", 0x8000)
+    DllCall("CloseHandle", "Ptr", hProc)
+    return ok
 }
 
 ; ==========================================
