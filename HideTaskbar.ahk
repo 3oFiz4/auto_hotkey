@@ -492,7 +492,7 @@ RenameActiveWindow() {
 ; ==========================================
 ; 13. Toggle Title Bar & Window Bar (Win + Alt + `)
 ; ==========================================
-#!``::ToggleWindowBars()
+#!`::ToggleWindowBars()
 
 ToggleWindowBars() {
     global HiddenChromeWindows
