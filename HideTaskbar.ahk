@@ -1,7 +1,17 @@
-﻿#Requires AutoHotkey v2.0 64-bit
+﻿#Requires AutoHotkey v2.0
+;@Ahk2Exe-Base ..\v2\AutoHotkey64.exe
 #NoTrayIcon
 #SingleInstance Force
 #Warn All, Off
+
+; Relaunch under 64-bit AutoHotkey if started with the 32-bit interpreter
+if (!A_IsCompiled && A_PtrSize != 8) {
+    ahk64 := StrReplace(A_AhkPath, "AutoHotkey32.exe", "AutoHotkey64.exe")
+    if (ahk64 != A_AhkPath && FileExist(ahk64)) {
+        Run '"' ahk64 '" "' A_ScriptFullPath '"'
+        ExitApp
+    }
+}
 
 OnError (*) => -1
 SetWinDelay -1
