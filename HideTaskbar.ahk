@@ -16,12 +16,14 @@ if (!A_IsCompiled && A_PtrSize != 8) {
 OnError (*) => -1
 SetWinDelay -1
 
-; Hide taskbars on startup
-try WinHide "ahk_class Shell_TrayWnd"
-try WinHide "ahk_class Shell_SecondaryTrayWnd"
-
-; Track lock states and overlay GUIs
+; Track taskbar state, lock states, and overlay GUIs
+global TaskbarHidden := true
 global AutoIdleEnabled := true
+global AllWindowBarsHidden := true
+
+; Hide taskbars on startup and keep them hidden if Windows restores them
+HideTaskbars()
+SetTimer EnforceTaskbarHidden, 250
 
 global IsFrozen := false
 global FreezeGui := ""
@@ -46,7 +48,12 @@ global AltTabList := []
 global AltTabIndex := 1
 
 global HiddenChromeWindows := Map()
+global BarExemptWindows := Map()
 global CaptureHiddenWindows := Map()
+
+; Hide title & window bars for all windows on startup
+HideAllWindowBars()
+SetTimer EnforceAllWindowBarsHidden, 500
 
 ; Ensure cursor is always restored if script exits or reloads
 OnExit (*) => RestoreCursor()
@@ -77,13 +84,42 @@ DismissAllOverlays() {
 ; 1. Toggle Taskbar Visibility (Win + Alt + Z)
 ; ==========================================
 #!z:: {
-    if WinExist("ahk_class Shell_TrayWnd") {
-        try WinHide "ahk_class Shell_TrayWnd"
-        try WinHide "ahk_class Shell_SecondaryTrayWnd"
+    global TaskbarHidden
+    TaskbarHidden := !TaskbarHidden
+    if TaskbarHidden {
+        HideTaskbars()
+        SetTimer EnforceTaskbarHidden, 250
     } else {
-        try WinShow "ahk_class Shell_TrayWnd"
-        try WinShow "ahk_class Shell_SecondaryTrayWnd"
+        SetTimer EnforceTaskbarHidden, 0
+        ShowTaskbars()
     }
+}
+
+EnforceTaskbarHidden() {
+    global TaskbarHidden
+    if !TaskbarHidden
+        return
+    HideTaskbars()
+}
+
+HideTaskbars() {
+    prev := DetectHiddenWindows(false)
+    for cls in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
+        for hwnd in WinGetList("ahk_class " cls) {
+            try WinHide(hwnd)
+        }
+    }
+    DetectHiddenWindows(prev)
+}
+
+ShowTaskbars() {
+    prev := DetectHiddenWindows(true)
+    for cls in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
+        for hwnd in WinGetList("ahk_class " cls) {
+            try WinShow(hwnd)
+        }
+    }
+    DetectHiddenWindows(prev)
 }
 
 ; ==========================================
@@ -349,7 +385,7 @@ AccelerateWindow(mode, dirX, dirY, triggerKey) {
 #!/::ToggleHelpGui()
 
 ToggleHelpGui() {
-    global HelpGui, AutoIdleEnabled
+    global HelpGui, AutoIdleEnabled, AllWindowBarsHidden
     if IsObject(HelpGui) {
         HelpGui.Destroy()
         HelpGui := ""
@@ -366,6 +402,7 @@ ToggleHelpGui() {
     
     HelpGui.SetFont("s10 Norm cFF0000", "Consolas")
     idleStatus := AutoIdleEnabled ? "ON" : "OFF"
+    allBarsStatus := AllWindowBarsHidden ? "ON" : "OFF"
     keybinds := (
         "Win + Alt + Z           Toggle Taskbar Visibility`n"
         "Win + Alt + Q           Fake Screen Freeze (3m Idle Auto)`n"
@@ -378,6 +415,7 @@ ToggleHelpGui() {
         "Win + Alt + Shift+HJKL  Resize Active Window (Grid Accel)`n"
         "Win + Alt + R           Rename Active Window`n"
         "Win + Alt + ``           Toggle Title & Window Bar`n"
+        "Win + Alt + Shift + ``   Toggle All Window Bars [" allBarsStatus "]`n"
         "Win + Alt + '           Toggle Capture-Hide (Red Bar)`n"
         "Win + Alt + /           Toggle This Cheat Sheet"
     )
@@ -500,32 +538,129 @@ RenameActiveWindow() {
 }
 
 ; ==========================================
-; 13. Toggle Title Bar & Window Bar (Win + Alt + `)
+; 13. Toggle Title Bar & Window Bar (Win + Alt + ` / Win + Alt + Shift + `)
 ; ==========================================
 #!`::ToggleWindowBars()
+#!+`::ToggleAllWindowBars()
+
+HideWindowBar(hwnd) {
+    global HiddenChromeWindows
+    if (!hwnd || HiddenChromeWindows.Has(hwnd))
+        return
+    try {
+        origStyle := WinGetStyle(hwnd)
+        hMenu := DllCall("GetMenu", "Ptr", hwnd, "Ptr")
+        if (!(origStyle & 0xC40000) && !hMenu)
+            return
+        HiddenChromeWindows[hwnd] := {style: origStyle, hMenu: hMenu}
+        WinSetStyle("-0xC40000", hwnd)
+        if hMenu
+            DllCall("SetMenu", "Ptr", hwnd, "Ptr", 0)
+        DllCall("SetWindowPos", "Ptr", hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x0027)
+    }
+}
+
+RestoreWindowBar(hwnd) {
+    global HiddenChromeWindows
+    if !HiddenChromeWindows.Has(hwnd)
+        return
+    saved := HiddenChromeWindows[hwnd]
+    if WinExist(hwnd) {
+        try WinSetStyle(saved.style, hwnd)
+        if saved.hMenu
+            DllCall("SetMenu", "Ptr", hwnd, "Ptr", saved.hMenu)
+        DllCall("SetWindowPos", "Ptr", hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x0027)
+    }
+    HiddenChromeWindows.Delete(hwnd)
+}
 
 ToggleWindowBars() {
-    global HiddenChromeWindows
+    global HiddenChromeWindows, BarExemptWindows, AllWindowBarsHidden
     hwnd := WinExist("A")
     if !hwnd
         return
 
     if HiddenChromeWindows.Has(hwnd) {
-        saved := HiddenChromeWindows[hwnd]
-        try WinSetStyle(saved.style, hwnd)
-        if saved.hMenu
-            DllCall("SetMenu", "Ptr", hwnd, "Ptr", saved.hMenu)
-        DllCall("SetWindowPos", "Ptr", hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x0027)
-        HiddenChromeWindows.Delete(hwnd)
+        RestoreWindowBar(hwnd)
+        if AllWindowBarsHidden
+            BarExemptWindows[hwnd] := true
     } else {
-        origStyle := WinGetStyle(hwnd)
-        hMenu := DllCall("GetMenu", "Ptr", hwnd, "Ptr")
-        HiddenChromeWindows[hwnd] := {style: origStyle, hMenu: hMenu}
-        try WinSetStyle("-0xC40000", hwnd)
-        if hMenu
-            DllCall("SetMenu", "Ptr", hwnd, "Ptr", 0)
-        DllCall("SetWindowPos", "Ptr", hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x0027)
+        if BarExemptWindows.Has(hwnd)
+            BarExemptWindows.Delete(hwnd)
+        HideWindowBar(hwnd)
     }
+}
+
+ToggleAllWindowBars() {
+    global AllWindowBarsHidden, BarExemptWindows
+    AllWindowBarsHidden := !AllWindowBarsHidden
+    BarExemptWindows.Clear()
+    if AllWindowBarsHidden {
+        HideAllWindowBars()
+        SetTimer EnforceAllWindowBarsHidden, 500
+    } else {
+        SetTimer EnforceAllWindowBarsHidden, 0
+        ShowAllWindowBars()
+    }
+}
+
+EnforceAllWindowBarsHidden() {
+    global AllWindowBarsHidden
+    if !AllWindowBarsHidden
+        return
+    HideAllWindowBars()
+}
+
+IsEligibleBarWindow(hwnd) {
+    static selfPid := DllCall("GetCurrentProcessId", "UInt")
+    try {
+        if !DllCall("IsWindowVisible", "Ptr", hwnd)
+            return false
+        if (WinGetPID(hwnd) = selfPid)
+            return false
+        cls := WinGetClass(hwnd)
+        if (cls = "Progman" || cls = "WorkerW" || cls = "Shell_TrayWnd" || cls = "Shell_SecondaryTrayWnd" || cls = "Windows.UI.Core.CoreWindow")
+            return false
+        cloaked := 0
+        DllCall("dwmapi\DwmGetWindowAttribute", "Ptr", hwnd, "UInt", 14, "UInt*", &cloaked, "UInt", 4)
+        if (cloaked != 0)
+            return false
+        return true
+    }
+    return false
+}
+
+HideAllWindowBars() {
+    global HiddenChromeWindows, BarExemptWindows
+    for hwnd in WinGetList() {
+        if (HiddenChromeWindows.Has(hwnd) || BarExemptWindows.Has(hwnd))
+            continue
+        if IsEligibleBarWindow(hwnd)
+            HideWindowBar(hwnd)
+    }
+    dead := []
+    for hwnd in HiddenChromeWindows {
+        if !WinExist(hwnd)
+            dead.Push(hwnd)
+    }
+    for hwnd in dead
+        HiddenChromeWindows.Delete(hwnd)
+    deadExempt := []
+    for hwnd in BarExemptWindows {
+        if !WinExist(hwnd)
+            deadExempt.Push(hwnd)
+    }
+    for hwnd in deadExempt
+        BarExemptWindows.Delete(hwnd)
+}
+
+ShowAllWindowBars() {
+    global HiddenChromeWindows
+    hwnds := []
+    for hwnd in HiddenChromeWindows
+        hwnds.Push(hwnd)
+    for hwnd in hwnds
+        RestoreWindowBar(hwnd)
 }
 
 ; ==========================================
